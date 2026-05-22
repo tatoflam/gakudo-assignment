@@ -1,0 +1,13 @@
+# OS
+.DS_Store
+
+# Excel の一時ロックファイル
+~$*
+
+# 人名を含む入力・出力データ（個人情報のためリポジトリに載せない）
+data/**/*.xlsx
+output/**/*.xlsx
+output/**/*.html
+
+# ディレクトリ構造だけは保持する
+!.gitkeep

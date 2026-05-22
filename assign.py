@@ -5,6 +5,7 @@
 import openpyxl
 from openpyxl.styles import Font, PatternFill, Alignment
 from openpyxl.utils import get_column_letter
+import glob
 import os
 import re
 import shutil
@@ -16,8 +17,33 @@ OUT_DIR = "output"
 BACKUP_DIR = os.path.join(OUT_DIR, "backup")
 os.makedirs(OUT_DIR, exist_ok=True)
 
-SRC = os.path.join(DATA_DIR, "【2026】みなみ学童父母会　実行委員会アンケート（回答）.xlsx")
+
+def find_src():
+    """入力xlsxを `data/` 直下から自動検出する。
+    アンケート回答ファイルは年度ごとに名前が変わりうるため、ファイル名は
+    固定せず拡張子で探す。`data/backup/` は glob 非再帰のため対象外。
+    複数ある場合は最新(mtime)を採用し、未使用ファイルをログに出す。"""
+    candidates = [
+        p for p in glob.glob(os.path.join(DATA_DIR, "*.xlsx"))
+        if not os.path.basename(p).startswith("~$")  # Excelのロック用一時ファイルを除外
+    ]
+    if not candidates:
+        raise FileNotFoundError(
+            f"{DATA_DIR}/ に入力xlsxが見つかりません。"
+            f"アンケート回答のxlsxを {DATA_DIR}/ 直下に置いてください。"
+        )
+    candidates.sort(key=os.path.getmtime, reverse=True)
+    if len(candidates) > 1:
+        print(f"  注意: {DATA_DIR}/ に複数のxlsxがあります。最新を入力に使用します。")
+        print(f"        使用 : {os.path.basename(candidates[0])}")
+        for p in candidates[1:]:
+            print(f"        未使用: {os.path.basename(p)}")
+    return candidates[0]
+
+
+SRC = find_src()
 OUT = os.path.join(OUT_DIR, "【2026】実行委員会_割り当て結果.xlsx")
+print(f"入力: {SRC}")
 
 
 def backup_existing(path):
@@ -250,18 +276,50 @@ for m in members:
             seen.append(cc)
     m["choices"] = seen
 
+# 同一世帯・両親競合の優先度調整
+# 父母両方参加世帯で、両親が同じイベントを希望している場合、その
+# イベントを「希望順位が低い方の親」に対して降格させる。降格された
+# 親は各希望段階で非降格者の割当後にのみ空席を取れるため、枠溢れ時は
+# 押し出され、1世帯で両親とも同じ委員会に偏る負担を避ける。
+demoted = defaultdict(set)  # member_index -> 降格対象イベントの集合
+
+household_members = defaultdict(list)
+for i, m in enumerate(members):
+    if not m["is_placeholder"]:
+        household_members[m["household_id"]].append(i)
+
+for idxs in household_members.values():
+    if len(idxs) != 2:
+        continue
+    a, b = idxs
+    ca, cb = members[a]["choices"], members[b]["choices"]
+    for ev in set(ca) & set(cb):
+        ra, rb = ca.index(ev), cb.index(ev)
+        if ra < rb:
+            demoted[b].add(ev)          # b の希望順位が低い → b を降格
+        elif rb < ra:
+            demoted[a].add(ev)
+        else:
+            demoted[max(a, b)].add(ev)  # 同順位は後ろのレコード(通常は母)を降格
+
 # Stage 1, 2, 3 : 各希望順位ごとに、その希望イベントに空きがあれば割当
+# 各段階を2パスで処理: demote_pass=False で非降格者、True で降格者。
+# 降格者は同順位の非降格者を割り当てた後にのみ空席を取るため、
+# 枠溢れ時には押し出される。
 for stage_idx in range(3):
     label = f"第{stage_idx+1}希望"
-    for i, m in enumerate(members):
-        if i in assigned:
-            continue
-        if stage_idx >= len(m["choices"]):
-            continue
-        ev = m["choices"][stage_idx]
-        if remaining[ev] > 0:
-            assigned[i] = (ev, label)
-            remaining[ev] -= 1
+    for demote_pass in (False, True):
+        for i, m in enumerate(members):
+            if i in assigned:
+                continue
+            if stage_idx >= len(m["choices"]):
+                continue
+            ev = m["choices"][stage_idx]
+            if (ev in demoted.get(i, ())) != demote_pass:
+                continue
+            if remaining[ev] > 0:
+                assigned[i] = (ev, label)
+                remaining[ev] -= 1
 
 # Stage 4: 残席の空き調整
 # 希望1〜3が叶わなかった人を、残席のあるイベントへ割当 (placeholderより回答済を優先)
@@ -315,6 +373,7 @@ header2 = [
     "児童名", "参加可能区分", "保護者区分", "保護者名",
     "第1希望", "第2希望", "第3希望",
     "割り当てイベント", "割り当て段階",
+    "世帯優先調整(降格イベント)",
     "申し送り事項",
 ]
 s2.append(header2)
@@ -325,7 +384,8 @@ for i, m in enumerate(members, start=1):
         "未回答" if m["is_placeholder"] else "回答済",
         m["child"], m["who"], m["parent_kind"], m["parent_name"],
         m["c1"], m["c2"], m["c3"],
-        ev, stage, m["comment"],
+        ev, stage, "／".join(sorted(demoted.get(i - 1, []))),
+        m["comment"],
     ])
 
 # Sheet 3: イベント別 名簿
@@ -394,6 +454,7 @@ s4.append(["placeholder保護者数", placeholder_count])
 s4.append(["保護者合計", TOTAL_MEMBERS])
 s4.append(["委員会定員合計", sum(CAPACITY.values())])
 s4.append(["余剰人員数", len(surplus_list)])
+s4.append(["世帯優先調整で降格した保護者数", len(demoted)])
 s4.append([])
 s4.append(["イベント", "定員", "割当人数", "充足"])
 for ev in EVENTS:
@@ -446,6 +507,7 @@ print("[割当段階別]")
 for k in ["第1希望", "第2希望", "第3希望", "空き調整", "余剰"]:
     print(f"  {k}: {stage_ctr.get(k, 0)}")
 print(f"\n[余剰リスト: {len(surplus_list)} 名]")
+print(f"[世帯優先調整: 降格した保護者 {len(demoted)} 名]")
 print()
 print("[重複統合された行]")
 for d in duplicate_log:

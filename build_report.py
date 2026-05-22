@@ -57,7 +57,8 @@ for row in wb["2_割り当て結果"].iter_rows(min_row=2, values_only=True):
         "status": row[3], "child": row[4], "who": row[5],
         "kind": row[6], "name": row[7],
         "c1": row[8], "c2": row[9], "c3": row[10],
-        "event": row[11], "stage": row[12], "comment": row[13],
+        "event": row[11], "stage": row[12],
+        "demote": row[13], "comment": row[14],
     })
 
 # 重複統合ログ
@@ -95,6 +96,9 @@ for a in assigns:
 
 # 段階別
 stage_total = Counter(a["stage"] for a in assigns)
+
+# 世帯優先調整で降格した保護者数
+n_demoted = sum(1 for a in assigns if a["demote"])
 
 # 希望順位別の希望数 (重複排除前=原データそのまま)
 choice_rank_counts = {1: Counter(), 2: Counter(), 3: Counter()}
@@ -391,6 +395,7 @@ html_doc = f"""<!DOCTYPE html>
     </ol>
     <p class="muted">※ 同じイベントを複数回希望に挙げた場合（例: 「みなみであそぼう × 3」）は重複排除して1回扱い。原データ行の昇順で決定的に処理しています。<br>
     ※ Stage 4 の「回答済優先」は、本人の意思表示があった保護者を可能な限り委員に充当する意図です。</p>
+    <p><strong>世帯優先調整（両親競合の降格）</strong>: 「父母両方参加」世帯で両親が同じイベントを希望している場合、Stage 1〜3 では <strong>希望順位が低い方の親</strong>（同順位なら母）をそのイベントについて「降格」扱いとし、同じ希望順位の他の保護者を割り当てた後にのみ空席へ充当します。これにより<strong>枠溢れ時は降格側の親が押し出され</strong>、1世帯で両親が同じ委員会に偏る負担を避けます。定員に余裕があれば降格された親も希望どおり割り当てられます（締め出しではなく順序の調整）。今回は <strong>{n_demoted} 名</strong> が降格対象となりました（割り当て結果xlsx シート2の「世帯優先調整」列で確認可能）。</p>
   </div>
 
   <h3>2-1. 希望順位ごとの分布（原データ）</h3>
